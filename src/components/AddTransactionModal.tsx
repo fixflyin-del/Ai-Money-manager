@@ -10,6 +10,14 @@ import { CategoryItem } from '../services/storageService';
 import { formatCurrency, getCachedRates } from '../services/currencyService';
 import { DynamicIcon } from './IconAndColorPicker';
 
+function getLocalTodayDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 interface AddTransactionModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -49,7 +57,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [formAccountId, setFormAccountId] = useState(accounts[0]?.id || '');
   const [formToAccountId, setFormToAccountId] = useState(accounts[1]?.id || accounts[0]?.id || '');
   const [formPaymentMode, setFormPaymentMode] = useState<PaymentMode>('UPI');
-  const [formDate, setFormDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [formDate, setFormDate] = useState(() => getLocalTodayDate());
   const [formNotes, setFormNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -70,7 +78,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setFormToAccountId(secondAccount?.id || firstAccount?.id || '');
       setFormCurrency(firstAccount?.currency || prefCurrency);
       setFormPaymentMode('UPI');
-      setFormDate(new Date().toISOString().split('T')[0]);
+      setFormDate(getLocalTodayDate());
       setFormNotes('');
       setErrorMessage(null);
       setIsSaving(false);

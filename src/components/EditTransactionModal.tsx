@@ -7,8 +7,16 @@ import React, { useState, useEffect } from 'react';
 import { X, Trash2, ArrowRightLeft, ArrowDownLeft, ArrowUpRight, Loader2, AlertCircle, Check } from 'lucide-react';
 import { Account, CurrencyCode, PaymentMode, SUPPORTED_CURRENCIES, Transaction, TransactionType, UserProfile } from '../types/finance';
 import { CategoryItem } from '../services/storageService';
-import { formatCurrency } from '../services/currencyService';
+import { formatCurrency, getCachedRates } from '../services/currencyService';
 import { DynamicIcon } from './IconAndColorPicker';
+
+function getLocalTodayDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 interface EditTransactionModalProps {
   isOpen: boolean;
@@ -57,7 +65,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
       setFormAccountId(transaction.accountId || accounts[0]?.id || '');
       setFormToAccountId(transaction.toAccountId || accounts[1]?.id || accounts[0]?.id || '');
       setFormPaymentMode(transaction.paymentMode || 'UPI');
-      setFormDate(transaction.date || new Date().toISOString().split('T')[0]);
+      setFormDate(transaction.date || getLocalTodayDate());
       setFormTime(transaction.time || new Date().toTimeString().slice(0, 5));
       setFormNotes(transaction.notes || '');
       setShowDeleteConfirm(false);
@@ -104,6 +112,13 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
       }
     }
 
+    const rates = getCachedRates().rates;
+    const currencyChanged = formCurrency !== transaction.currency;
+    const updatedExchangeRate =
+      currencyChanged || !transaction.exchangeRateAtTransaction
+        ? rates[formCurrency] || 1
+        : transaction.exchangeRateAtTransaction;
+
     const updated: Transaction = {
       ...transaction,
       type: formType,
@@ -111,11 +126,13 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
       currency: formCurrency,
       description: formDescription.trim() || formCategory,
       category: formType === 'transfer' ? 'Transfer' : formCategory,
-      accountId: formAccountId,
+      accountId: formAccountId || accounts[0]?.id || transaction.accountId,
       paymentMode: formPaymentMode,
       date: formDate,
       time: formTime,
       notes: formNotes.trim(),
+      exchangeRateAtTransaction: updatedExchangeRate,
+      rateDate: currencyChanged ? formDate : transaction.rateDate || formDate,
     };
 
     if (formType === 'transfer' && formToAccountId) {

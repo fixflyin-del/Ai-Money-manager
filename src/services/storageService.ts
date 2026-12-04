@@ -257,11 +257,52 @@ export class StorageService {
     }
   }
 
-  static deleteAccount(id: string): void {
-    const accounts = this.getAccounts()
+  static deleteAccount(id: string): {
+    deletedTransactionIds: string[];
+    remainingAccounts: Account[];
+    remainingTransactions: Transaction[];
+  } {
+    const allTransactions = this.getTransactions();
+    const deletedTransactionIds = CalculationService.getAccountTransactionIds(id, allTransactions);
+    const deletedIdSet = new Set(deletedTransactionIds);
+    const remainingTransactions = allTransactions.filter((tx) => !deletedIdSet.has(tx.id));
+
+    const remainingRaw = this.getAccounts()
       .filter((a) => a.id !== id)
       .map((acc, index) => ({ ...acc, sortOrder: index }));
-    this.saveAccounts(accounts);
+
+    const remainingAccounts = CalculationService.recalculateAllAccountBalances(
+      remainingRaw,
+      remainingTransactions
+    );
+
+    this.saveTransactions(remainingTransactions);
+    this.saveAccounts(remainingAccounts);
+
+    return {
+      deletedTransactionIds,
+      remainingAccounts,
+      remainingTransactions,
+    };
+  }
+
+  static purgeOrphanedTransactions(): {
+    purgedIds: string[];
+    validTransactions: Transaction[];
+  } {
+    const accounts = this.getAccounts();
+    const allTransactions = this.getTransactions();
+    const orphans = CalculationService.getOrphanedTransactions(allTransactions, accounts);
+    const validTransactions = CalculationService.filterValidTransactions(allTransactions, accounts);
+    if (orphans.length > 0) {
+      this.saveTransactions(validTransactions);
+      const recalculated = CalculationService.recalculateAllAccountBalances(accounts, validTransactions);
+      this.saveAccounts(recalculated);
+    }
+    return {
+      purgedIds: orphans.map((t) => t.id),
+      validTransactions,
+    };
   }
 
   // --- Transactions ---

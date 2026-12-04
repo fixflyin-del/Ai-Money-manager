@@ -78,24 +78,26 @@ export function convertCurrency(
   rates: Record<CurrencyCode, number> = getCachedRates().rates,
   historicalRate?: number
 ): number {
-  if (from === to) return amount;
-  if (!amount || isNaN(amount)) return 0;
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount) || numericAmount === 0) return 0;
+  if (from === to) return numericAmount;
 
-  const rateFrom = rates[from] || 1;
-  const rateTo = rates[to] || 1;
+  const rateFrom = Number(rates[from]) || 1;
+  const rateTo = Number(rates[to]) || 1;
+  const numericHistoricalRate = historicalRate !== undefined ? Number(historicalRate) : undefined;
 
   // If a historical rate relative to USD was recorded at transaction time
-  if (historicalRate && historicalRate > 0) {
+  if (numericHistoricalRate && Number.isFinite(numericHistoricalRate) && numericHistoricalRate > 0) {
     if (from === 'USD') {
-      return amount * rateTo;
+      return numericAmount * rateTo;
     }
     // Amount in USD = amount / historicalRate
-    const amountInUsd = amount / historicalRate;
+    const amountInUsd = numericAmount / numericHistoricalRate;
     return amountInUsd * rateTo;
   }
 
   // Cross rate calculation: (Amount / from_rate) * to_rate
-  const inUsd = amount / rateFrom;
+  const inUsd = numericAmount / rateFrom;
   return inUsd * rateTo;
 }
 

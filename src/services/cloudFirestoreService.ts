@@ -333,6 +333,78 @@ export class CloudFirestoreService {
   }
 
   /**
+   * Batch deletes multiple transaction documents safely within Firestore's 500-op batch limit
+   */
+  static async deleteTransactionsBatch(uid: string, transactionIds: string[]): Promise<void> {
+    if (!uid || !transactionIds || transactionIds.length === 0) return;
+    const uniqueIds = Array.from(new Set(transactionIds.filter(Boolean)));
+    const path = `users/${uid}/transactions`;
+    try {
+      const chunkSize = 400;
+      for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+        const chunk = uniqueIds.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const txId of chunk) {
+          batch.delete(doc(db, 'users', uid, 'transactions', txId));
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  /**
+   * Atomically deletes an account, all transactions belonging to that account,
+   * and updates remaining accounts' recalculated balances & sortOrder in Firestore.
+   */
+  static async deleteAccountWithTransactions(
+    uid: string,
+    accountId: string,
+    transactionIdsToDelete: string[],
+    updatedRemainingAccounts: Account[]
+  ): Promise<void> {
+    if (!uid || !accountId) throw new Error('Missing UID or accountId for deleteAccountWithTransactions');
+    const path = `users/${uid}/accounts/${accountId}`;
+
+    // Build discrete operations and commit in chunks of <= 400 ops
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    ops.push((batch) => {
+      batch.delete(doc(db, 'users', uid, 'accounts', accountId));
+    });
+
+    const uniqueTxIds = Array.from(new Set((transactionIdsToDelete || []).filter(Boolean)));
+    for (const txId of uniqueTxIds) {
+      ops.push((batch) => {
+        batch.delete(doc(db, 'users', uid, 'transactions', txId));
+      });
+    }
+
+    for (let idx = 0; idx < updatedRemainingAccounts.length; idx++) {
+      const acc = updatedRemainingAccounts[idx];
+      const sanitized = serializeAccountForFirestore({ ...acc, sortOrder: idx }, uid);
+      ops.push((batch) => {
+        batch.set(doc(db, 'users', uid, 'accounts', acc.id), sanitized, { merge: true });
+      });
+    }
+
+    try {
+      const chunkSize = 400;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const chunk = ops.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const applyOp of chunk) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  /**
    * Syncs a category to Firestore
    */
   static async saveCategory(uid: string, cat: CategoryItem): Promise<void> {

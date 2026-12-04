@@ -36,6 +36,47 @@ export class CalculationService {
   }
 
   /**
+   * Filters transactions to ONLY those tied to existing (non-deleted) accounts.
+   * When zero accounts exist, returns an empty array so deleted-account entries never linger.
+   */
+  static filterValidTransactions(transactions: Transaction[], accounts: Account[]): Transaction[] {
+    if (!accounts || accounts.length === 0) return [];
+    const validAccountIds = new Set(accounts.map((a) => a.id));
+    return transactions.filter((tx) => {
+      if (!tx || tx.isDeleted) return false;
+      if (!tx.accountId || !validAccountIds.has(tx.accountId)) return false;
+      if (tx.type === 'transfer') {
+        if (!tx.toAccountId || !validAccountIds.has(tx.toAccountId)) return false;
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Returns all orphaned transactions referencing deleted or nonexistent accounts.
+   */
+  static getOrphanedTransactions(transactions: Transaction[], accounts: Account[]): Transaction[] {
+    const validAccountIds = new Set(accounts.map((a) => a.id));
+    return transactions.filter((tx) => {
+      if (!tx) return false;
+      if (!tx.accountId || !validAccountIds.has(tx.accountId)) return true;
+      if (tx.type === 'transfer' && (!tx.toAccountId || !validAccountIds.has(tx.toAccountId))) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /**
+   * Returns all transaction IDs belonging to a specific account (as source or transfer destination).
+   */
+  static getAccountTransactionIds(accountId: string, transactions: Transaction[]): string[] {
+    return transactions
+      .filter((tx) => tx && (tx.accountId === accountId || (tx.type === 'transfer' && tx.toAccountId === accountId)))
+      .map((tx) => tx.id);
+  }
+
+  /**
    * Sorts transactions strictly Newest First.
    * Primary: transaction.date (YYYY-MM-DD descending)
    * Secondary: transaction.createdAt timestamp (descending)
@@ -44,15 +85,19 @@ export class CalculationService {
   static sortTransactionsNewestFirst(transactions: Transaction[]): Transaction[] {
     return [...transactions].sort((a, b) => {
       // 1. Transaction Date
-      const timeA = new Date(a.date).getTime();
-      const timeB = new Date(b.date).getTime();
+      const rawA = new Date(a.date).getTime();
+      const rawB = new Date(b.date).getTime();
+      const timeA = Number.isFinite(rawA) ? rawA : 0;
+      const timeB = Number.isFinite(rawB) ? rawB : 0;
       if (timeB !== timeA) {
         return timeB - timeA;
       }
 
       // 2. Created Timestamp
-      const createdA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const createdB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      const rawCA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const rawCB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      const createdA = Number.isFinite(rawCA) ? rawCA : 0;
+      const createdB = Number.isFinite(rawCB) ? rawCB : 0;
       if (createdB !== createdA) {
         return createdB - createdA;
       }
@@ -76,10 +121,13 @@ export class CalculationService {
     let balance = Number(account.openingPosition || 0) + Number(account.adjustments || 0);
 
     for (const tx of allTransactions) {
-      if (tx.isDeleted) continue;
+      if (!tx || tx.isDeleted) continue;
+
+      const rawAmount = Number(tx.amount);
+      if (!Number.isFinite(rawAmount) || rawAmount === 0) continue;
 
       const amtInAccCurrency = convertCurrency(
-        tx.amount,
+        rawAmount,
         tx.currency,
         account.currency,
         rates,
@@ -91,6 +139,8 @@ export class CalculationService {
       } else if (tx.type === 'expense' && tx.accountId === account.id) {
         balance -= amtInAccCurrency;
       } else if (tx.type === 'transfer') {
+        // Ignore invalid self-transfer so it never corrupts balance
+        if (tx.accountId === tx.toAccountId) continue;
         if (tx.accountId === account.id) {
           // Sent from this account
           balance -= amtInAccCurrency;
@@ -106,7 +156,44 @@ export class CalculationService {
   }
 
   /**
-   * Recalculates all accounts' current balances deterministically from their transactions
+   * Calculates net transfers (Transfers In - Transfers Out) in the account's native currency
+   */
+  static calculateAccountNetTransfers(
+    account: Account,
+    allTransactions: Transaction[],
+    ratesRecord?: Record<CurrencyCode, number>
+  ): number {
+    const rates = ratesRecord || getCachedRates().rates;
+    let net = 0;
+
+    for (const tx of allTransactions) {
+      if (!tx || tx.isDeleted || tx.type !== 'transfer') continue;
+      if (tx.accountId === tx.toAccountId) continue;
+
+      const rawAmount = Number(tx.amount);
+      if (!Number.isFinite(rawAmount) || rawAmount === 0) continue;
+
+      if (tx.accountId === account.id || tx.toAccountId === account.id) {
+        const amtInAccCurrency = convertCurrency(
+          rawAmount,
+          tx.currency,
+          account.currency,
+          rates,
+          tx.exchangeRateAtTransaction
+        );
+        if (tx.accountId === account.id) {
+          net -= amtInAccCurrency;
+        } else if (tx.toAccountId === account.id) {
+          net += amtInAccCurrency;
+        }
+      }
+    }
+
+    return Math.round((net + Number.EPSILON) * 100) / 100;
+  }
+
+  /**
+   * Recalculates all accounts' current balances and netTransfers deterministically from their transactions
    */
   static recalculateAllAccountBalances(
     accounts: Account[],
@@ -116,9 +203,11 @@ export class CalculationService {
     const rates = ratesRecord || getCachedRates().rates;
     return accounts.map((acc) => {
       const newBal = this.calculateAccountBalance(acc, transactions, rates);
+      const netTransfers = this.calculateAccountNetTransfers(acc, transactions, rates);
       return {
         ...acc,
         balance: newBal,
+        netTransfers,
         updatedAt: new Date().toISOString(),
       };
     });

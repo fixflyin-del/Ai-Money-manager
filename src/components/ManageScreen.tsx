@@ -22,6 +22,7 @@ import {
 import { Account, AccountType, CurrencyCode, Transaction, UserProfile } from '../types/finance';
 import { CategoryItem, StorageService } from '../services/storageService';
 import { formatCurrency, getCachedRates } from '../services/currencyService';
+import { CalculationService } from '../services/calculationService';
 import { ExportService } from '../services/exportService';
 import { DynamicIcon, IconPickerModal, ColorPicker } from './IconAndColorPicker';
 
@@ -100,6 +101,11 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
   const [isSavingCategory, setIsSavingCategory] = useState<boolean>(false);
   const [isDeletingCategory, setIsDeletingCategory] = useState<boolean>(false);
   const [categoryError, setCategoryError] = useState<string | null>(null);
+
+  // Safe Account Deletion Dialog (Cascade Delete Confirmation)
+  const [deletingAcc, setDeletingAcc] = useState<Account | null>(null);
+  const [deletingAccTxCount, setDeletingAccTxCount] = useState<number>(0);
+  const [isDeletingAccount, setIsDeletingAccount] = useState<boolean>(false);
 
   // Account Form Handlers
   const handleOpenCreateAccount = () => {
@@ -255,6 +261,25 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
     }
   };
 
+  const handlePromptDeleteAccount = (acc: Account) => {
+    const linkedIds = CalculationService.getAccountTransactionIds(acc.id, transactions);
+    setDeletingAccTxCount(linkedIds.length);
+    setDeletingAcc(acc);
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (!deletingAcc || isDeletingAccount) return;
+    setIsDeletingAccount(true);
+    try {
+      await onDeleteAccount(deletingAcc.id);
+      setDeletingAcc(null);
+    } catch (err) {
+      console.error('Failed to delete account:', err);
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
+
   // Filter Categories
   const filteredCategories = categories.filter((cat) => {
     if (categoryTypeFilter !== 'all' && cat.type !== categoryTypeFilter) return false;
@@ -342,7 +367,10 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
           ) : (
             /* Accounts Grid (Multi-column on desktop) */
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {accounts.map((acc) => (
+              {accounts.map((acc) => {
+                const liveBalance = CalculationService.calculateAccountBalance(acc, transactions, rates);
+                const liveNetTransfers = CalculationService.calculateAccountNetTransfers(acc, transactions, rates);
+                return (
                 <div
                   key={acc.id}
                   className={`bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4 transition ${
@@ -376,7 +404,7 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     </div>
 
                     <div className="text-base font-extrabold font-mono-numbers text-[#0B1528] dark:text-white">
-                      {formatCurrency(acc.balance, acc.currency)}
+                      {formatCurrency(liveBalance, acc.currency)}
                     </div>
                   </div>
 
@@ -385,7 +413,7 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     <div>
                       <span className="text-[11px] text-slate-400 block font-medium">Opening Pos.</span>
                       <span className="text-xs font-bold font-mono-numbers text-slate-800 dark:text-slate-200">
-                        {formatCurrency(acc.openingPosition ?? acc.balance, acc.currency)}
+                        {formatCurrency(acc.openingPosition ?? liveBalance, acc.currency)}
                       </span>
                     </div>
                     <div>
@@ -397,7 +425,7 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     <div>
                       <span className="text-[11px] text-slate-400 block font-medium">Net Transfers</span>
                       <span className="text-xs font-bold font-mono-numbers text-slate-800 dark:text-slate-200">
-                        {formatCurrency(acc.netTransfers ?? 0, acc.currency)}
+                        {formatCurrency(liveNetTransfers, acc.currency)}
                       </span>
                     </div>
                   </div>
@@ -415,7 +443,7 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     <button
                       onClick={() => {
                         setAdjustingAccount(acc);
-                        setAdjustAmount(acc.balance.toString());
+                        setAdjustAmount(liveBalance.toString());
                         setIsAdjustModalOpen(true);
                       }}
                       className="border border-slate-200/90 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
@@ -433,11 +461,8 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     </button>
 
                     <button
-                      onClick={() => {
-                        if (confirm(`Are you sure you want to delete "${acc.name}"?`)) {
-                          onDeleteAccount(acc.id);
-                        }
-                      }}
+                      type="button"
+                      onClick={() => handlePromptDeleteAccount(acc)}
                       className="border border-rose-200 dark:border-rose-900 rounded-xl px-3 py-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/40 hover:bg-rose-100 flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-500" />
@@ -445,7 +470,8 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -913,6 +939,59 @@ export const ManageScreen: React.FC<ManageScreenProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* SAFE ACCOUNT DELETION MODAL (Cascade Deletes Linked Transactions) */}
+      {deletingAcc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-sm p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4">
+            <div className="flex items-center gap-3 text-rose-600">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/40 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-rose-600" />
+              </div>
+              <h3 className="text-base font-extrabold text-[#0B1528] dark:text-white">
+                Delete Account?
+              </h3>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Are you sure you want to permanently delete{' '}
+              <span className="font-bold text-slate-900 dark:text-white">"{deletingAcc.name}"</span>?
+            </p>
+
+            {deletingAccTxCount > 0 ? (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-300 space-y-1">
+                <div className="font-bold">Associated Entries Will Be Deleted:</div>
+                <div>
+                  All <strong>{deletingAccTxCount} linked {deletingAccTxCount === 1 ? 'transaction' : 'transactions'}</strong> (income, expenses, and transfers) belonging to this account will also be permanently deleted and balances will be recalculated.
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                This account has no transactions and will be permanently removed.
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingAccount}
+                onClick={() => setDeletingAcc(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingAccount}
+                onClick={handleConfirmDeleteAccount}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold text-xs shadow-md transition cursor-pointer"
+              >
+                {isDeletingAccount ? 'Deleting...' : 'Delete Account'}
+              </button>
+            </div>
           </div>
         </div>
       )}

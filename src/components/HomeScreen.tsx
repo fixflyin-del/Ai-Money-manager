@@ -181,6 +181,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     yearsSet.add(new Date().getFullYear());
     yearsSet.add(2026);
     transactions.forEach((tx) => {
+      if (!tx.date) return;
       const y = parseInt(tx.date.slice(0, 4), 10);
       if (!isNaN(y)) yearsSet.add(y);
     });
@@ -194,6 +195,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       year: selectedYear !== 'all' ? selectedYear : undefined,
     };
   }, [selectedMonth, selectedYear]);
+
+  // Current selected account object (null when viewing All Accounts Combined)
+  const activeAccountObj = useMemo(() => {
+    if (selectedAccountId === 'all') return null;
+    return accounts.find((a) => a.id === selectedAccountId) || null;
+  }, [accounts, selectedAccountId]);
+
+  // Display currency for summary cards: match active account's native currency when viewing 1 account
+  const cardCurrency = activeAccountObj ? activeAccountObj.currency : prefCurrency;
+
+  // Transactions filtered by account & date period (excluding typeFilter) so Income/Expense card totals & counts always match
+  const periodTransactions = useMemo(() => {
+    return CalculationService.filterTransactions(transactions, {
+      accountId: selectedAccountId,
+      dateFilter,
+    });
+  }, [transactions, selectedAccountId, dateFilter]);
 
   // Requirement 4: Filter and sort transactions strictly newest first
   const filteredTransactions = useMemo(() => {
@@ -210,25 +228,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return CalculationService.calculateIncome(transactions, {
       accountId: selectedAccountId,
       dateFilter,
-      displayCurrency: prefCurrency,
+      displayCurrency: cardCurrency,
       ratesRecord: rates,
     });
-  }, [transactions, selectedAccountId, dateFilter, prefCurrency, rates]);
+  }, [transactions, selectedAccountId, dateFilter, cardCurrency, rates]);
 
   const totalExpense = useMemo(() => {
     return CalculationService.calculateExpense(transactions, {
       accountId: selectedAccountId,
       dateFilter,
-      displayCurrency: prefCurrency,
+      displayCurrency: cardCurrency,
       ratesRecord: rates,
     });
-  }, [transactions, selectedAccountId, dateFilter, prefCurrency, rates]);
+  }, [transactions, selectedAccountId, dateFilter, cardCurrency, rates]);
 
-  // Current balance of selected account or consolidated net balance
-  const activeAccountObj = useMemo(() => {
-    if (selectedAccountId === 'all') return null;
-    return accounts.find((a) => a.id === selectedAccountId) || null;
-  }, [accounts, selectedAccountId]);
+  const incomeTxCount = useMemo(() => {
+    return periodTransactions.filter((t) => t.type === 'income').length;
+  }, [periodTransactions]);
+
+  const expenseTxCount = useMemo(() => {
+    return periodTransactions.filter((t) => t.type === 'expense').length;
+  }, [periodTransactions]);
 
   const displayedBalance = useMemo(() => {
     if (selectedAccountId === 'all') {
@@ -478,10 +498,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="text-xl sm:text-2xl font-extrabold font-mono-numbers text-emerald-500 dark:text-emerald-400">
-              +{formatCurrency(totalIncome, prefCurrency)}
+              +{formatCurrency(totalIncome, cardCurrency)}
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              {filteredTransactions.filter((t) => t.type === 'income').length} credit transactions
+              {incomeTxCount} credit transactions
             </span>
           </div>
 
@@ -494,10 +514,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="text-xl sm:text-2xl font-extrabold font-mono-numbers text-rose-500 dark:text-rose-400">
-              -{formatCurrency(totalExpense, prefCurrency)}
+              -{formatCurrency(totalExpense, cardCurrency)}
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              {filteredTransactions.filter((t) => t.type === 'expense').length} debit transactions
+              {expenseTxCount} debit transactions
             </span>
           </div>
         </div>

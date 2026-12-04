@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Sparkles,
   PieChart as PieIcon,
@@ -27,7 +27,21 @@ import {
 } from 'lucide-react';
 import { Account, Transaction, UserProfile } from '../types/finance';
 import { convertCurrency, formatCurrency, getCachedRates } from '../services/currencyService';
+import { CalculationService } from '../services/calculationService';
 import { DynamicIcon } from './IconAndColorPicker';
+
+function formatLocalDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatLocalYearMonth(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
 
 interface AnalysisScreenProps {
   profile: UserProfile;
@@ -66,18 +80,27 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
 
+  // Reset to 'all' if the currently selected account was deleted
+  useEffect(() => {
+    if (selectedAccountId !== 'all' && !accounts.some((a) => a.id === selectedAccountId)) {
+      setSelectedAccountId('all');
+    }
+  }, [accounts, selectedAccountId]);
+
   // Selected account object (or undefined if 'all')
   const currentAccount = useMemo(() => {
     return accounts.find((a) => a.id === selectedAccountId);
   }, [accounts, selectedAccountId]);
 
-  // Filter transactions strictly based on selected account and period
+  // Filter transactions strictly based on selected account and period (using local calendar dates)
   const { filteredTransactions, periodLabel } = useMemo(() => {
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const monthStr = now.toISOString().slice(0, 7);
-    const yearStr = now.toISOString().slice(0, 4);
-    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const todayStr = formatLocalDate(now);
+    const monthStr = formatLocalYearMonth(now);
+    const yearStr = String(now.getFullYear());
+    const sevenDaysAgo = formatLocalDate(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7)
+    );
 
     let pLabel = 'This Month';
     if (selectedTimeFilter === 'daily') pLabel = `Today (${todayStr})`;
@@ -87,7 +110,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
     else if (selectedTimeFilter === 'all') pLabel = 'All Time';
 
     const list = transactions.filter((tx) => {
-      if (tx.isDeleted) return false;
+      if (!tx || tx.isDeleted || !tx.date) return false;
       // 1. Account Filter
       if (selectedAccountId !== 'all') {
         const matchesSource = tx.accountId === selectedAccountId;
@@ -117,10 +140,18 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
   // Financial aggregates — Strictly calculated from real Firestore transactions
   // TRANSFERS ARE NEVER COUNTED AS INCOME OR EXPENSES
   const analysisData = useMemo(() => {
-    // 1. Current Account or Total Balance
-    const bal = accounts
-      .filter((a) => (selectedAccountId === 'all' ? true : a.id === selectedAccountId))
-      .reduce((sum, a) => sum + convertCurrency(a.balance, a.currency, prefCurrency, rates), 0);
+    // 1. Current Account or Consolidated Balance via deterministic CalculationService (excludes archived accounts)
+    const bal =
+      selectedAccountId === 'all'
+        ? CalculationService.calculateConsolidatedBalance(accounts, transactions, prefCurrency, rates)
+        : currentAccount
+        ? convertCurrency(
+            CalculationService.calculateAccountBalance(currentAccount, transactions, rates),
+            currentAccount.currency,
+            prefCurrency,
+            rates
+          )
+        : 0;
 
     let inc = 0;
     let exp = 0;
@@ -180,17 +211,18 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
       }))
       .sort((a, b) => b.amount - a.amount);
 
-    // Real dynamic monthly trend (last 6 months)
+    // Real dynamic monthly trend (last 6 months using local calendar year-month keys)
     const monthsBack: { label: string; key: string; income: number; expense: number }[] = [];
     const now = new Date();
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = d.toISOString().slice(0, 7);
+      const key = formatLocalYearMonth(d);
       const label = d.toLocaleString('default', { month: 'short' });
       monthsBack.push({ label, key, income: 0, expense: 0 });
     }
 
     transactions.forEach((tx) => {
+      if (!tx || tx.isDeleted || !tx.date) return;
       if (selectedAccountId !== 'all' && tx.accountId !== selectedAccountId && tx.toAccountId !== selectedAccountId) {
         return;
       }
@@ -235,7 +267,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
       monthlyTrend: monthsBack,
       maxTrendVal,
     };
-  }, [accounts, filteredTransactions, transactions, selectedAccountId, prefCurrency, rates]);
+  }, [accounts, currentAccount, filteredTransactions, transactions, selectedAccountId, prefCurrency, rates]);
 
   // Donut Chart Math (Circumference & Segments)
   const donutMath = useMemo(() => {
@@ -351,6 +383,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
             {/* Individual Accounts */}
             {accounts.map((acc) => {
               const isSelected = selectedAccountId === acc.id;
+              const liveAccBalance = CalculationService.calculateAccountBalance(acc, transactions, rates);
               return (
                 <button
                   key={acc.id}
@@ -371,7 +404,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
                   <div className="text-left">
                     <span className="block leading-tight font-extrabold truncate max-w-[110px]">{acc.name}</span>
                     <span className="text-[10px] font-mono font-medium text-slate-400">
-                      {formatCurrency(acc.balance, acc.currency)}
+                      {formatCurrency(liveAccBalance, acc.currency)}
                     </span>
                   </div>
                 </button>

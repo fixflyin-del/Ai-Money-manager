@@ -153,7 +153,10 @@ export default function App() {
           if (!hasCloudData) {
             // Check if user has local data from guest usage that should be migrated safely
             const localAccs = StorageService.getAccounts();
-            const localTxs = StorageService.getTransactions();
+            const localTxs = CalculationService.filterValidTransactions(
+              StorageService.getTransactions(),
+              localAccs
+            );
             const localCats = StorageService.getCategories();
             const localProf = StorageService.getUserProfile();
 
@@ -188,6 +191,30 @@ export default function App() {
               StorageService.saveUserProfile(workingProf);
               applyTheme(Boolean(workingProf.darkModeEnabled));
             }
+
+            // Auto-purge orphaned transactions whose parent account was deleted previously
+            const orphanedCloudTxs = CalculationService.getOrphanedTransactions(cloudTx, cloudAccounts);
+            const validCloudTxs = CalculationService.sortTransactionsNewestFirst(
+              CalculationService.filterValidTransactions(cloudTx, cloudAccounts)
+            );
+            if (orphanedCloudTxs.length > 0) {
+              try {
+                await CloudFirestoreService.deleteTransactionsBatch(
+                  uid,
+                  orphanedCloudTxs.map((t) => t.id)
+                );
+              } catch (purgeErr) {
+                console.warn('Orphaned transaction cleanup notice:', purgeErr);
+              }
+            }
+            const recalculatedCloudAccounts = CalculationService.recalculateAllAccountBalances(
+              CalculationService.sortAccountsByOrder(cloudAccounts),
+              validCloudTxs
+            );
+            StorageService.saveTransactions(validCloudTxs);
+            StorageService.saveAccounts(recalculatedCloudAccounts);
+            setTransactions(validCloudTxs);
+            setAccounts(recalculatedCloudAccounts);
 
             // Ensure default categories are safely seeded once in Firestore so adding/editing 1 category never wipes defaults
             if (!workingProf?.categoriesSeeded) {
@@ -232,13 +259,13 @@ export default function App() {
           unsubsRef.current.push(unsubProfile);
 
           const unsubAccounts = CloudFirestoreService.subscribeToAccounts(uid, (accs) => {
-            setAccounts((prev) => {
-              // Recalculate with latest transactions
-              const currentTxs = StorageService.getTransactions();
-              const recalculated = CalculationService.recalculateAllAccountBalances(accs, currentTxs);
-              StorageService.saveAccounts(recalculated);
-              return recalculated;
-            });
+            const currentTxs = CalculationService.filterValidTransactions(
+              StorageService.getTransactions(),
+              accs
+            );
+            const recalculated = CalculationService.recalculateAllAccountBalances(accs, currentTxs);
+            StorageService.saveAccounts(recalculated);
+            setAccounts(recalculated);
           });
           unsubsRef.current.push(unsubAccounts);
 
@@ -249,7 +276,8 @@ export default function App() {
 
             setAccounts((prevAccs) => {
               const sortedAccs = CalculationService.sortAccountsByOrder(prevAccs);
-              const recalculated = CalculationService.recalculateAllAccountBalances(sortedAccs, sorted);
+              const validForAccs = CalculationService.filterValidTransactions(sorted, sortedAccs);
+              const recalculated = CalculationService.recalculateAllAccountBalances(sortedAccs, validForAccs);
               StorageService.saveAccounts(recalculated);
               return recalculated;
             });
@@ -266,6 +294,7 @@ export default function App() {
         } catch (err) {
           console.warn('Realtime Firestore synchronization notice:', err);
           // Hydrate from local cache if offline
+          StorageService.purgeOrphanedTransactions();
           setProfile(StorageService.getUserProfile());
           setAccounts(StorageService.getAccounts());
           setTransactions(StorageService.getTransactions());
@@ -277,6 +306,7 @@ export default function App() {
       } else {
         // Guest mode
         StorageService.setActiveUser('guest');
+        StorageService.purgeOrphanedTransactions();
         const guestProf = StorageService.getUserProfile();
         setProfile(guestProf);
         setAccounts(StorageService.getAccounts());
@@ -308,9 +338,14 @@ export default function App() {
   const prefCurrency = profile.preferredCurrency;
   const rates = getCachedRates().rates;
 
+  // Only transactions belonging to existing accounts are ever displayed or calculated
+  const validTransactions = useMemo(() => {
+    return CalculationService.filterValidTransactions(transactions, accounts);
+  }, [transactions, accounts]);
+
   const totalBalance = useMemo(() => {
-    return CalculationService.calculateConsolidatedBalance(accounts, transactions, prefCurrency, rates);
-  }, [accounts, transactions, prefCurrency, rates]);
+    return CalculationService.calculateConsolidatedBalance(accounts, validTransactions, prefCurrency, rates);
+  }, [accounts, validTransactions, prefCurrency, rates]);
 
   // Keep Home selected account synced to #1 default account unless user explicitly clicked header Total Balance ("all")
   useEffect(() => {
@@ -396,16 +431,24 @@ export default function App() {
 
   const handleDeleteAccount = useCallback(async (id: string): Promise<boolean> => {
     const currentUid = auth.currentUser?.uid || profile.firebaseUid;
-    StorageService.deleteAccount(id);
-    const remaining = StorageService.getAccounts();
+    const stateLinkedTxIds = CalculationService.getAccountTransactionIds(id, transactions);
+    const { deletedTransactionIds, remainingAccounts, remainingTransactions } =
+      StorageService.deleteAccount(id);
+    const allLinkedTxIds = Array.from(new Set([...stateLinkedTxIds, ...deletedTransactionIds]));
 
     if (currentUid && currentUid !== 'guest') {
-      await CloudFirestoreService.deleteAccount(currentUid, id);
+      await CloudFirestoreService.deleteAccountWithTransactions(
+        currentUid,
+        id,
+        allLinkedTxIds,
+        remainingAccounts
+      );
     }
 
-    setAccounts(remaining);
+    setAccounts(remainingAccounts);
+    setTransactions(remainingTransactions);
     return true;
-  }, [profile.firebaseUid]);
+  }, [profile.firebaseUid, transactions]);
 
   const handleReorderAccounts = useCallback(async (reorderedAccounts: Account[]): Promise<boolean> => {
     const currentUid = auth.currentUser?.uid || profile.firebaseUid;
@@ -449,7 +492,10 @@ export default function App() {
       delete newTx.toAccountId;
     }
 
-    const currentTxs = [newTx, ...StorageService.getTransactions()];
+    const currentTxs = CalculationService.sortTransactionsNewestFirst([
+      newTx,
+      ...StorageService.getTransactions(),
+    ]);
     const currentAccounts = StorageService.getAccounts();
     const recalculatedAccounts = CalculationService.recalculateAllAccountBalances(currentAccounts, currentTxs);
 
@@ -497,14 +543,26 @@ export default function App() {
       delete cleanTx.toAccountId;
     }
 
-    const currentTxs = StorageService.getTransactions().map((t) => (t.id === cleanTx.id ? cleanTx : t));
+    const previousTxs = StorageService.getTransactions();
+    const previousTx = previousTxs.find((t) => t.id === cleanTx.id);
+    const currentTxs = CalculationService.sortTransactionsNewestFirst(
+      previousTxs.map((t) => (t.id === cleanTx.id ? cleanTx : t))
+    );
     const currentAccounts = StorageService.getAccounts();
     const recalculatedAccounts = CalculationService.recalculateAllAccountBalances(currentAccounts, currentTxs);
 
     if (currentUid && currentUid !== 'guest') {
-      const affected = recalculatedAccounts.filter(
-        (a) => a.id === cleanTx.accountId || (cleanTx.type === 'transfer' && a.id === cleanTx.toAccountId)
-      );
+      const affectedAccountIds = new Set<string>([cleanTx.accountId]);
+      if (cleanTx.type === 'transfer' && cleanTx.toAccountId) {
+        affectedAccountIds.add(cleanTx.toAccountId);
+      }
+      if (previousTx?.accountId) {
+        affectedAccountIds.add(previousTx.accountId);
+      }
+      if (previousTx?.type === 'transfer' && previousTx.toAccountId) {
+        affectedAccountIds.add(previousTx.toAccountId);
+      }
+      const affected = recalculatedAccounts.filter((a) => affectedAccountIds.has(a.id));
       await CloudFirestoreService.saveTransactionWithAccounts(currentUid, cleanTx, affected);
     }
 
@@ -517,8 +575,9 @@ export default function App() {
 
   const handleDeleteTransaction = useCallback(async (id: string): Promise<boolean> => {
     const currentUid = auth.currentUser?.uid || profile.firebaseUid;
-    const target = transactions.find((t) => t.id === id);
-    const currentTxs = StorageService.getTransactions().filter((t) => t.id !== id);
+    const storedTxs = StorageService.getTransactions();
+    const target = storedTxs.find((t) => t.id === id) || transactions.find((t) => t.id === id);
+    const currentTxs = storedTxs.filter((t) => t.id !== id);
     const currentAccounts = StorageService.getAccounts();
     const recalculatedAccounts = CalculationService.recalculateAllAccountBalances(currentAccounts, currentTxs);
 
@@ -890,7 +949,7 @@ export default function App() {
             <HomeScreen
               profile={profile}
               accounts={accounts}
-              transactions={transactions}
+              transactions={validTransactions}
               categories={categories}
               selectedAccountId={homeSelectedAccountId}
               onSelectAccountId={handleSelectHomeAccount}
@@ -911,7 +970,7 @@ export default function App() {
               profile={profile}
               accounts={accounts}
               categories={categories}
-              transactions={transactions}
+              transactions={validTransactions}
               onAddAccount={handleAddAccount}
               onUpdateAccount={handleUpdateAccount}
               onAdjustBalance={handleAdjustBalance}
@@ -928,7 +987,7 @@ export default function App() {
             <AnalysisScreen
               profile={profile}
               accounts={accounts}
-              transactions={transactions}
+              transactions={validTransactions}
             />
           )}
 
@@ -936,7 +995,7 @@ export default function App() {
             <AiManagerScreen
               profile={profile}
               accounts={accounts}
-              transactions={transactions}
+              transactions={validTransactions}
             />
           )}
 
@@ -944,7 +1003,7 @@ export default function App() {
             <ProfileScreen
               profile={profile}
               accounts={accounts}
-              transactions={transactions}
+              transactions={validTransactions}
               totalBalance={totalBalance}
               onUpdateProfile={handleUpdateProfile}
               onOpenGoogleSignIn={() => setIsWelcomeModalOpen(true)}

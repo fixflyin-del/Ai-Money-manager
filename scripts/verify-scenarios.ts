@@ -346,6 +346,46 @@ assert(restoredAAccounts.length === 2, `User A restores 2 accounts without leaka
 assert(restoredATransactions.length === 4, `User A restores 4 transactions without leakage`);
 assert(restoredAAccounts[0].id === 'acc_1', `User A accounts are strictly their own`);
 
+// ==========================================
+// SCENARIO I: Cascade Account Deletion & Orphan Purge
+// ==========================================
+console.log('\n📌 Running Scenario I: Cascade Account Deletion & Orphaned Transaction Cleanup...');
+StorageService.setActiveUser('user_cascade_test');
+StorageService.saveAccounts([acc1, acc2]);
+StorageService.saveTransactions([tx1_income, tx2_expense, tx3_income2, tx4_expense2, tx5_transfer]);
+
+// Delete Account 1 -> should delete tx1_income, tx2_expense, and tx5_transfer (acc_1 -> acc_2)
+const delResult1 = StorageService.deleteAccount('acc_1');
+assert(delResult1.deletedTransactionIds.length === 3, `Deleting acc_1 cascade-deleted 3 linked txs (income, expense, transfer) (Got ${delResult1.deletedTransactionIds.length})`);
+assert(delResult1.remainingAccounts.length === 1 && delResult1.remainingAccounts[0].id === 'acc_2', `Only acc_2 remains`);
+assert(delResult1.remainingTransactions.length === 2, `Only acc_2's 2 transactions remain (Got ${delResult1.remainingTransactions.length})`);
+assert(delResult1.remainingAccounts[0].balance === 22000, `Surviving acc_2 balance recalculated cleanly to ₹22,000 without deleted transfer (Got ${delResult1.remainingAccounts[0].balance})`);
+assert(delResult1.remainingAccounts[0].netTransfers === 0, `Surviving acc_2 netTransfers reset to ₹0 (Got ${delResult1.remainingAccounts[0].netTransfers})`);
+
+// Delete last remaining account (Account 2) -> 0 accounts, 0 transactions, ₹0 income, ₹0 expense, ₹0 balance
+const delResult2 = StorageService.deleteAccount('acc_2');
+assert(delResult2.deletedTransactionIds.length === 2, `Deleting last account acc_2 cascade-deleted its 2 remaining txs`);
+assert(StorageService.getAccounts().length === 0, `0 accounts remain in storage`);
+assert(StorageService.getTransactions().length === 0, `0 transactions remain in storage`);
+const zeroInc = CalculationService.calculateIncome(StorageService.getTransactions(), { displayCurrency: 'INR' });
+const zeroExp = CalculationService.calculateExpense(StorageService.getTransactions(), { displayCurrency: 'INR' });
+const zeroBal = CalculationService.calculateConsolidatedBalance(StorageService.getAccounts(), StorageService.getTransactions(), 'INR');
+assert(zeroInc === 0 && zeroExp === 0 && zeroBal === 0, `Zero accounts yields ₹0 income, ₹0 expense, ₹0 balance`);
+
+// Orphan purge test: simulate pre-existing orphaned transactions with 0 accounts (user's exact bug report)
+StorageService.saveTransactions([tx1_income, tx2_expense, tx5_transfer]);
+const orphansDetected = CalculationService.getOrphanedTransactions(StorageService.getTransactions(), StorageService.getAccounts());
+assert(orphansDetected.length === 3, `Detected all 3 orphaned transactions when 0 accounts exist`);
+const filteredWhenEmpty = CalculationService.filterValidTransactions(StorageService.getTransactions(), StorageService.getAccounts());
+assert(filteredWhenEmpty.length === 0, `filterValidTransactions returns 0 when 0 accounts exist`);
+const purgeRes = StorageService.purgeOrphanedTransactions();
+assert(purgeRes.purgedIds.length === 3 && StorageService.getTransactions().length === 0, `purgeOrphanedTransactions permanently removed all 3 orphaned entries`);
+
+// Net transfers calculation check
+const netOut = CalculationService.calculateAccountNetTransfers(acc1, [tx5_transfer]);
+const netIn = CalculationService.calculateAccountNetTransfers(acc2, [tx5_transfer]);
+assert(netOut === -2000 && netIn === 2000, `Net transfers calculated accurately (-2000 out / +2000 in)`);
+
 console.log('\n==========================================');
 console.log(`🎉 TEST SUMMARY: ${passed} PASSED, ${failed} FAILED`);
 console.log('==========================================\n');
