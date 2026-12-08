@@ -50,20 +50,62 @@ interface AnalysisScreenProps {
 }
 
 export type TimeFilterPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
+export type AnalysisFlowFilter = 'both' | 'income' | 'expense';
 
-// Pre-defined vivid fintech palette for Donut/Pie charts
+// Pre-defined vivid fintech palette for Expense Donut/Pie charts
 const CHART_COLORS = [
-  '#3B82F6', // Blue
-  '#10B981', // Emerald
-  '#F59E0B', // Amber
   '#EC4899', // Pink
-  '#8B5CF6', // Purple
-  '#06B6D4', // Cyan
+  '#3B82F6', // Blue
+  '#F59E0B', // Amber
   '#EF4444', // Red
-  '#6366F1', // Indigo
-  '#14B8A6', // Teal
+  '#8B5CF6', // Purple
   '#F97316', // Orange
+  '#6366F1', // Indigo
+  '#06B6D4', // Cyan
+  '#10B981', // Emerald
+  '#14B8A6', // Teal
 ];
+
+// Vivid inflow palette for Income Donut/Pie charts
+const INCOME_CHART_COLORS = [
+  '#10B981', // Emerald
+  '#0EA5E9', // Sky
+  '#14B8A6', // Teal
+  '#22C55E', // Green
+  '#3B82F6', // Blue
+  '#06B6D4', // Cyan
+  '#6366F1', // Indigo
+  '#84CC16', // Lime
+  '#8B5CF6', // Purple
+  '#F59E0B', // Amber
+];
+
+interface CategoryBreakdownItem {
+  name: string;
+  amount: number;
+  count: number;
+  percentage: number;
+  color: string;
+}
+
+function buildDonutMath(items: CategoryBreakdownItem[]) {
+  const radius = 64;
+  const circumference = 2 * Math.PI * radius;
+  let accumulatedPercent = 0;
+
+  const segments = items.map((cat) => {
+    const strokeDasharray = `${(cat.percentage / 100) * circumference} ${circumference}`;
+    const strokeDashoffset = -((accumulatedPercent / 100) * circumference);
+    accumulatedPercent += cat.percentage;
+    return {
+      ...cat,
+      strokeDasharray,
+      strokeDashoffset,
+    };
+  });
+
+  return { radius, circumference, segments };
+}
 
 export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
   profile,
@@ -78,7 +120,9 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
 
   const [selectedTimeFilter, setSelectedTimeFilter] = useState<TimeFilterPeriod>('monthly');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
+  const [flowFilter, setFlowFilter] = useState<AnalysisFlowFilter>('both');
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
+  const [hoveredIncomeCategory, setHoveredIncomeCategory] = useState<string | null>(null);
 
   // Reset to 'all' if the currently selected account was deleted
   useEffect(() => {
@@ -159,6 +203,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
     let transferOut = 0;
     let transferInternal = 0;
     const catMap: Record<string, { amount: number; count: number }> = {};
+    const incomeCatMap: Record<string, { amount: number; count: number }> = {};
 
     filteredTransactions.forEach((tx) => {
       const converted = convertCurrency(
@@ -172,6 +217,10 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
       if (tx.type === 'income') {
         if (selectedAccountId === 'all' || tx.accountId === selectedAccountId) {
           inc += converted;
+          const cat = tx.category || 'Income';
+          if (!incomeCatMap[cat]) incomeCatMap[cat] = { amount: 0, count: 0 };
+          incomeCatMap[cat].amount += converted;
+          incomeCatMap[cat].count += 1;
         }
       } else if (tx.type === 'expense') {
         if (selectedAccountId === 'all' || tx.accountId === selectedAccountId) {
@@ -200,16 +249,27 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
     const savingsRate = inc > 0 ? (netSavings / inc) * 100 : 0;
     const expenseToIncomeRatio = inc > 0 ? Math.min(100, Math.round((exp / inc) * 100)) : exp > 0 ? 100 : 0;
 
-    // Category breakdown sorted highest first with assigned palette colors
-    const categoryBreakdown = Object.entries(catMap)
+    // Expense category breakdown sorted highest first with assigned palette colors
+    const categoryBreakdown: CategoryBreakdownItem[] = Object.entries(catMap)
+      .sort((a, b) => b[1].amount - a[1].amount)
       .map(([name, data], idx) => ({
         name,
         amount: data.amount,
         count: data.count,
         percentage: exp > 0 ? (data.amount / exp) * 100 : 0,
         color: CHART_COLORS[idx % CHART_COLORS.length],
-      }))
-      .sort((a, b) => b.amount - a.amount);
+      }));
+
+    // Income category breakdown sorted highest first with assigned emerald/teal palette colors
+    const incomeCategoryBreakdown: CategoryBreakdownItem[] = Object.entries(incomeCatMap)
+      .sort((a, b) => b[1].amount - a[1].amount)
+      .map(([name, data], idx) => ({
+        name,
+        amount: data.amount,
+        count: data.count,
+        percentage: inc > 0 ? (data.amount / inc) * 100 : 0,
+        color: INCOME_CHART_COLORS[idx % INCOME_CHART_COLORS.length],
+      }));
 
     // Real dynamic monthly trend (last 6 months using local calendar year-month keys)
     const monthsBack: { label: string; key: string; income: number; expense: number }[] = [];
@@ -264,30 +324,25 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
       savingsRate,
       expenseToIncomeRatio,
       categoryBreakdown,
+      incomeCategoryBreakdown,
       monthlyTrend: monthsBack,
       maxTrendVal,
     };
   }, [accounts, currentAccount, filteredTransactions, transactions, selectedAccountId, prefCurrency, rates]);
 
-  // Donut Chart Math (Circumference & Segments)
-  const donutMath = useMemo(() => {
-    const radius = 64;
-    const circumference = 2 * Math.PI * radius;
-    let accumulatedPercent = 0;
+  // Donut Chart Math (Circumference & Segments) for Expense and Income
+  const donutMath = useMemo(
+    () => buildDonutMath(analysisData.categoryBreakdown),
+    [analysisData.categoryBreakdown]
+  );
 
-    const segments = analysisData.categoryBreakdown.map((cat) => {
-      const strokeDasharray = `${(cat.percentage / 100) * circumference} ${circumference}`;
-      const strokeDashoffset = -((accumulatedPercent / 100) * circumference);
-      accumulatedPercent += cat.percentage;
-      return {
-        ...cat,
-        strokeDasharray,
-        strokeDashoffset,
-      };
-    });
+  const incomeDonutMath = useMemo(
+    () => buildDonutMath(analysisData.incomeCategoryBreakdown),
+    [analysisData.incomeCategoryBreakdown]
+  );
 
-    return { radius, circumference, segments };
-  }, [analysisData.categoryBreakdown]);
+  const showIncomeSection = flowFilter === 'both' || flowFilter === 'income';
+  const showExpenseSection = flowFilter === 'both' || flowFilter === 'expense';
 
   return (
     <div className="max-w-md md:max-w-5xl mx-auto px-4 py-4 pb-28 space-y-4">
@@ -413,8 +468,8 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
           </div>
         </div>
 
-        {/* Time Period Filter */}
-        <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+        {/* Time Period & Income/Expense Focus Filter */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
           <div className="bg-[#EEF2F6] dark:bg-slate-800 p-1 rounded-xl flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
             {(
               [
@@ -429,6 +484,7 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
               return (
                 <button
                   key={p.id}
+                  type="button"
                   onClick={() => setSelectedTimeFilter(p.id)}
                   className={`flex-1 py-1.5 px-1.5 text-center rounded-lg transition cursor-pointer text-xs ${
                     active
@@ -441,144 +497,318 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
               );
             })}
           </div>
+
+          {/* Income / Expense Focus Switcher */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+              Analysis Focus
+            </span>
+            <div className="bg-[#EEF2F6] dark:bg-slate-800 p-1 rounded-xl flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              {(
+                [
+                  { id: 'both', label: 'Income & Expense' },
+                  { id: 'income', label: 'Income Only' },
+                  { id: 'expense', label: 'Expense Only' },
+                ] as const
+              ).map((opt) => {
+                const active = flowFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFlowFilter(opt.id)}
+                    className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                      active
+                        ? opt.id === 'income'
+                          ? 'bg-emerald-600 text-white font-black shadow-xs'
+                          : opt.id === 'expense'
+                          ? 'bg-rose-600 text-white font-black shadow-xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-black shadow-xs'
+                        : 'hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* 4. TAB 1: ACCOUNT-WISE DEEP ANALYSIS (DONUT CHARTS & CIRCULAR RINGS) */}
+      {/* 4. TAB 1: ACCOUNT-WISE DEEP ANALYSIS (INCOME & EXPENSE DONUT CHARTS + CIRCULAR RINGS) */}
       {activeAnalysisTab === 'account_deep' && (
         <div className="space-y-4">
-          {/* Main Round Donut Chart Card */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="text-sm font-black text-[#0B1528] dark:text-white flex items-center gap-2">
-                  <PieIcon className="w-4 h-4 text-blue-600" />
-                  <span>Account Spending Donut & Distribution</span>
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Interactive breakdown of outflows for {currentAccount ? currentAccount.name : 'All Accounts'} ({periodLabel})
-                </p>
+          {/* Income Donut Chart Card */}
+          {showIncomeSection && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-black text-[#0B1528] dark:text-white flex items-center gap-2">
+                    <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+                    <span>Account Income Donut & Distribution</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Interactive breakdown of inflows for {currentAccount ? currentAccount.name : 'All Accounts'} ({periodLabel})
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold font-mono text-slate-800 dark:text-slate-200">
+                    Total Income:{' '}
+                    <strong className="text-emerald-600 dark:text-emerald-400">
+                      +{formatCurrency(analysisData.incomeTotal, prefCurrency)}
+                    </strong>
+                  </span>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold font-mono text-slate-800 dark:text-slate-200">
-                  Total Spent: <strong className="text-rose-600 dark:text-rose-400">{formatCurrency(analysisData.expenseTotal, prefCurrency)}</strong>
-                </span>
-              </div>
-            </div>
-
-            {analysisData.categoryBreakdown.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400 space-y-2">
-                <PieIcon className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-700 stroke-[1.5]" />
-                <p>No expense transactions found for this account in the selected period.</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center pt-2">
-                {/* SVG Round Donut Chart */}
-                <div className="md:col-span-5 flex flex-col items-center justify-center relative">
-                  <div className="relative w-48 h-48 sm:w-56 sm:h-56">
-                    <svg className="w-full h-full -rotate-90" viewBox="0 0 160 160">
-                      {/* Background track circle */}
-                      <circle
-                        cx="80"
-                        cy="80"
-                        r={donutMath.radius}
-                        className="stroke-slate-100 dark:stroke-slate-800 fill-none"
-                        strokeWidth="20"
-                      />
-
-                      {/* Donut Segments */}
-                      {donutMath.segments.map((seg) => (
+              {analysisData.incomeCategoryBreakdown.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400 space-y-2">
+                  <PieIcon className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-700 stroke-[1.5]" />
+                  <p>No income transactions found for this account in the selected period.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center pt-2">
+                  {/* SVG Round Income Donut Chart */}
+                  <div className="md:col-span-5 flex flex-col items-center justify-center relative">
+                    <div className="relative w-48 h-48 sm:w-56 sm:h-56">
+                      <svg className="w-full h-full -rotate-90" viewBox="0 0 160 160">
                         <circle
-                          key={seg.name}
                           cx="80"
                           cy="80"
-                          r={donutMath.radius}
-                          fill="none"
-                          stroke={seg.color}
-                          strokeWidth={hoveredCategory === seg.name ? '24' : '20'}
-                          strokeDasharray={seg.strokeDasharray}
-                          strokeDashoffset={seg.strokeDashoffset}
-                          className="transition-all duration-300 cursor-pointer"
-                          onMouseEnter={() => setHoveredCategory(seg.name)}
-                          onMouseLeave={() => setHoveredCategory(null)}
+                          r={incomeDonutMath.radius}
+                          className="stroke-slate-100 dark:stroke-slate-800 fill-none"
+                          strokeWidth="20"
                         />
-                      ))}
-                    </svg>
 
-                    {/* Central Donut Readout */}
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none p-4">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                        {hoveredCategory || 'Total Outflow'}
-                      </span>
-                      <span className="text-base sm:text-lg font-black font-mono-numbers text-slate-900 dark:text-white mt-0.5 truncate max-w-[130px]">
-                        {hoveredCategory
-                          ? formatCurrency(
-                              analysisData.categoryBreakdown.find((c) => c.name === hoveredCategory)?.amount || 0,
-                              prefCurrency
-                            )
-                          : formatCurrency(analysisData.expenseTotal, prefCurrency)}
-                      </span>
-                      <span className="text-[10px] font-bold text-slate-400 font-mono mt-0.5">
-                        {hoveredCategory
-                          ? `${(analysisData.categoryBreakdown.find((c) => c.name === hoveredCategory)?.percentage || 0).toFixed(1)}% of total`
-                          : `${analysisData.categoryBreakdown.length} Categories`}
-                      </span>
+                        {incomeDonutMath.segments.map((seg) => (
+                          <circle
+                            key={seg.name}
+                            cx="80"
+                            cy="80"
+                            r={incomeDonutMath.radius}
+                            fill="none"
+                            stroke={seg.color}
+                            strokeWidth={hoveredIncomeCategory === seg.name ? '24' : '20'}
+                            strokeDasharray={seg.strokeDasharray}
+                            strokeDashoffset={seg.strokeDashoffset}
+                            className="transition-all duration-300 cursor-pointer"
+                            onMouseEnter={() => setHoveredIncomeCategory(seg.name)}
+                            onMouseLeave={() => setHoveredIncomeCategory(null)}
+                          />
+                        ))}
+                      </svg>
+
+                      {/* Central Income Donut Readout */}
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none p-4">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 truncate max-w-[125px]">
+                          {hoveredIncomeCategory || 'Total Inflow'}
+                        </span>
+                        <span className="text-base sm:text-lg font-black font-mono-numbers text-slate-900 dark:text-white mt-0.5 truncate max-w-[130px]">
+                          {hoveredIncomeCategory
+                            ? formatCurrency(
+                                analysisData.incomeCategoryBreakdown.find((c) => c.name === hoveredIncomeCategory)?.amount || 0,
+                                prefCurrency
+                              )
+                            : formatCurrency(analysisData.incomeTotal, prefCurrency)}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-400 font-mono mt-0.5">
+                          {hoveredIncomeCategory
+                            ? `${(analysisData.incomeCategoryBreakdown.find((c) => c.name === hoveredIncomeCategory)?.percentage || 0).toFixed(1)}% of income`
+                            : `${analysisData.incomeCategoryBreakdown.length} ${analysisData.incomeCategoryBreakdown.length === 1 ? 'Source' : 'Sources'}`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Income Category Share List */}
+                  <div className="md:col-span-7 space-y-2.5">
+                    <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">
+                      Income Source Breakdown
+                    </span>
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {analysisData.incomeCategoryBreakdown.map((cat) => {
+                        const isHovered = hoveredIncomeCategory === cat.name;
+                        return (
+                          <div
+                            key={cat.name}
+                            onMouseEnter={() => setHoveredIncomeCategory(cat.name)}
+                            onMouseLeave={() => setHoveredIncomeCategory(null)}
+                            className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+                              isHovered
+                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 shadow-xs'
+                                : 'border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0 shadow-2xs"
+                                style={{ backgroundColor: cat.color }}
+                              />
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                                {cat.name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                ({cat.count} txns)
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3 text-right">
+                              <span className="text-xs font-black font-mono-numbers text-emerald-600 dark:text-emerald-400">
+                                +{formatCurrency(cat.amount, prefCurrency)}
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 min-w-[42px] text-right">
+                                {cat.percentage.toFixed(1)}%
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
+              )}
+            </div>
+          )}
 
-                {/* Slices Legend & Distribution List */}
-                <div className="md:col-span-7 space-y-2.5">
-                  <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                    Category Share Breakdown
+          {/* Expense Donut Chart Card */}
+          {showExpenseSection && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-black text-[#0B1528] dark:text-white flex items-center gap-2">
+                    <ArrowUpRight className="w-4 h-4 text-rose-600" />
+                    <span>Account Spending Donut & Distribution</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Interactive breakdown of outflows for {currentAccount ? currentAccount.name : 'All Accounts'} ({periodLabel})
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold font-mono text-slate-800 dark:text-slate-200">
+                    Total Spent:{' '}
+                    <strong className="text-rose-600 dark:text-rose-400">
+                      -{formatCurrency(analysisData.expenseTotal, prefCurrency)}
+                    </strong>
                   </span>
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {analysisData.categoryBreakdown.map((cat) => {
-                      const isHovered = hoveredCategory === cat.name;
-                      return (
-                        <div
-                          key={cat.name}
-                          onMouseEnter={() => setHoveredCategory(cat.name)}
-                          onMouseLeave={() => setHoveredCategory(null)}
-                          className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
-                            isHovered
-                              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40 shadow-xs'
-                              : 'border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span
-                              className="w-3 h-3 rounded-full shrink-0 shadow-2xs"
-                              style={{ backgroundColor: cat.color }}
-                            />
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
-                              {cat.name}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">
-                              ({cat.count} txns)
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-3 text-right">
-                            <span className="text-xs font-black font-mono-numbers text-slate-900 dark:text-white">
-                              {formatCurrency(cat.amount, prefCurrency)}
-                            </span>
-                            <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 min-w-[42px] text-right">
-                              {cat.percentage.toFixed(1)}%
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* 3 Circular Progress Rings: Inflow vs Outflow, Savings Retention, Discretionary */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {analysisData.categoryBreakdown.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400 space-y-2">
+                  <PieIcon className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-700 stroke-[1.5]" />
+                  <p>No expense transactions found for this account in the selected period.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center pt-2">
+                  {/* SVG Round Expense Donut Chart */}
+                  <div className="md:col-span-5 flex flex-col items-center justify-center relative">
+                    <div className="relative w-48 h-48 sm:w-56 sm:h-56">
+                      <svg className="w-full h-full -rotate-90" viewBox="0 0 160 160">
+                        {/* Background track circle */}
+                        <circle
+                          cx="80"
+                          cy="80"
+                          r={donutMath.radius}
+                          className="stroke-slate-100 dark:stroke-slate-800 fill-none"
+                          strokeWidth="20"
+                        />
+
+                        {/* Donut Segments */}
+                        {donutMath.segments.map((seg) => (
+                          <circle
+                            key={seg.name}
+                            cx="80"
+                            cy="80"
+                            r={donutMath.radius}
+                            fill="none"
+                            stroke={seg.color}
+                            strokeWidth={hoveredCategory === seg.name ? '24' : '20'}
+                            strokeDasharray={seg.strokeDasharray}
+                            strokeDashoffset={seg.strokeDashoffset}
+                            className="transition-all duration-300 cursor-pointer"
+                            onMouseEnter={() => setHoveredCategory(seg.name)}
+                            onMouseLeave={() => setHoveredCategory(null)}
+                          />
+                        ))}
+                      </svg>
+
+                      {/* Central Expense Donut Readout */}
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none p-4">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 truncate max-w-[125px]">
+                          {hoveredCategory || 'Total Outflow'}
+                        </span>
+                        <span className="text-base sm:text-lg font-black font-mono-numbers text-slate-900 dark:text-white mt-0.5 truncate max-w-[130px]">
+                          {hoveredCategory
+                            ? formatCurrency(
+                                analysisData.categoryBreakdown.find((c) => c.name === hoveredCategory)?.amount || 0,
+                                prefCurrency
+                              )
+                            : formatCurrency(analysisData.expenseTotal, prefCurrency)}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-400 font-mono mt-0.5">
+                          {hoveredCategory
+                            ? `${(analysisData.categoryBreakdown.find((c) => c.name === hoveredCategory)?.percentage || 0).toFixed(1)}% of spending`
+                            : `${analysisData.categoryBreakdown.length} Categories`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Slices Legend & Distribution List */}
+                  <div className="md:col-span-7 space-y-2.5">
+                    <span className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">
+                      Expense Category Breakdown
+                    </span>
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {analysisData.categoryBreakdown.map((cat) => {
+                        const isHovered = hoveredCategory === cat.name;
+                        return (
+                          <div
+                            key={cat.name}
+                            onMouseEnter={() => setHoveredCategory(cat.name)}
+                            onMouseLeave={() => setHoveredCategory(null)}
+                            className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+                              isHovered
+                                ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/40 shadow-xs'
+                                : 'border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0 shadow-2xs"
+                                style={{ backgroundColor: cat.color }}
+                              />
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                                {cat.name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                ({cat.count} txns)
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3 text-right">
+                              <span className="text-xs font-black font-mono-numbers text-rose-600 dark:text-rose-400">
+                                -{formatCurrency(cat.amount, prefCurrency)}
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 min-w-[42px] text-right">
+                                {cat.percentage.toFixed(1)}%
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 4 Circular Progress Rings: Inflow vs Outflow, Savings Retention, Top Income Source, Top Expense Driver */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* Ring 1: Inflow vs Outflow Coverage */}
             <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-3.5">
               <div className="relative w-16 h-16 shrink-0">
@@ -651,7 +881,50 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
               </div>
             </div>
 
-            {/* Ring 3: Top Category Concentration */}
+            {/* Ring 3: Top Income Source */}
+            <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-3.5">
+              {(() => {
+                const topIncPercent = analysisData.incomeCategoryBreakdown[0]?.percentage || 0;
+                return (
+                  <>
+                    <div className="relative w-16 h-16 shrink-0">
+                      <svg className="w-full h-full -rotate-90" viewBox="0 0 48 48">
+                        <circle cx="24" cy="24" r="18" className="stroke-slate-100 dark:stroke-slate-800 fill-none" strokeWidth="5" />
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r="18"
+                          fill="none"
+                          stroke="#10B981"
+                          strokeWidth="5"
+                          strokeDasharray={`${2 * Math.PI * 18}`}
+                          strokeDashoffset={`${(1 - topIncPercent / 100) * 2 * Math.PI * 18}`}
+                          strokeLinecap="round"
+                          className="transition-all duration-500"
+                        />
+                      </svg>
+                      <div className="absolute inset-0 flex items-center justify-center font-black font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                        {Math.round(topIncPercent)}%
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">
+                        Top Income
+                      </span>
+                      <h4 className="text-xs font-black text-slate-900 dark:text-white truncate mt-0.5">
+                        {analysisData.incomeCategoryBreakdown[0]?.name || 'N/A'}
+                      </h4>
+                      <span className="text-[10px] text-slate-500 font-medium block truncate">
+                        Largest inflow driver
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Ring 4: Top Expense Concentration */}
             <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs flex items-center gap-3.5">
               {(() => {
                 const topCatPercent = analysisData.categoryBreakdown[0]?.percentage || 0;
@@ -679,8 +952,8 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
                     </div>
 
                     <div className="min-w-0">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                        Concentration
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-500 block">
+                        Top Expense
                       </span>
                       <h4 className="text-xs font-black text-slate-900 dark:text-white truncate mt-0.5">
                         {analysisData.categoryBreakdown[0]?.name || 'N/A'}
@@ -817,12 +1090,16 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-3 text-[11px] font-bold">
-                <span className="flex items-center gap-1.5 text-emerald-600">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Income
-                </span>
-                <span className="flex items-center gap-1.5 text-rose-600">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> Expense
-                </span>
+                {showIncomeSection && (
+                  <span className="flex items-center gap-1.5 text-emerald-600">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Income
+                  </span>
+                )}
+                {showExpenseSection && (
+                  <span className="flex items-center gap-1.5 text-rose-600">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> Expense
+                  </span>
+                )}
               </div>
             </div>
 
@@ -834,16 +1111,20 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
                 return (
                   <div key={m.key} className="flex-1 flex flex-col items-center gap-1">
                     <div className="w-full flex items-end justify-center gap-1.5 h-32">
-                      <div
-                        title={`${m.label} Income: ${formatCurrency(m.income, prefCurrency)}`}
-                        className="w-1/2 max-w-[20px] bg-emerald-500 hover:bg-emerald-400 rounded-t-sm transition-all"
-                        style={{ height: `${Math.max(4, incHeight)}%` }}
-                      />
-                      <div
-                        title={`${m.label} Expense: ${formatCurrency(m.expense, prefCurrency)}`}
-                        className="w-1/2 max-w-[20px] bg-rose-500 hover:bg-rose-400 rounded-t-sm transition-all"
-                        style={{ height: `${Math.max(4, expHeight)}%` }}
-                      />
+                      {showIncomeSection && (
+                        <div
+                          title={`${m.label} Income: ${formatCurrency(m.income, prefCurrency)}`}
+                          className={`${showExpenseSection ? 'w-1/2 max-w-[20px]' : 'w-2/3 max-w-[28px]'} bg-emerald-500 hover:bg-emerald-400 rounded-t-sm transition-all`}
+                          style={{ height: `${Math.max(4, incHeight)}%` }}
+                        />
+                      )}
+                      {showExpenseSection && (
+                        <div
+                          title={`${m.label} Expense: ${formatCurrency(m.expense, prefCurrency)}`}
+                          className={`${showIncomeSection ? 'w-1/2 max-w-[20px]' : 'w-2/3 max-w-[28px]'} bg-rose-500 hover:bg-rose-400 rounded-t-sm transition-all`}
+                          style={{ height: `${Math.max(4, expHeight)}%` }}
+                        />
+                      )}
                     </div>
                     <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
                       {m.label}
@@ -854,29 +1135,97 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({
             </div>
           </div>
 
-          {/* Category Distribution Bar List */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
-            <h3 className="text-sm font-extrabold text-[#0B1528] dark:text-white">
-              Category Spending Distribution ({periodLabel})
-            </h3>
-            <div className="space-y-3">
-              {analysisData.categoryBreakdown.map((cat) => (
-                <div key={cat.name} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{cat.name}</span>
-                    <span className="font-bold font-mono text-slate-900 dark:text-white">
-                      {formatCurrency(cat.amount, prefCurrency)} ({cat.percentage.toFixed(1)}%)
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                      style={{ width: `${Math.min(100, cat.percentage)}%` }}
-                    />
-                  </div>
+          {/* Income & Expense Category Distribution Bar Lists */}
+          <div className={`grid grid-cols-1 ${flowFilter === 'both' ? 'lg:grid-cols-2' : ''} gap-4`}>
+            {/* Income Category Distribution */}
+            {showIncomeSection && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[#0B1528] dark:text-white flex items-center gap-2">
+                    <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+                    <span>Category Income Distribution ({periodLabel})</span>
+                  </h3>
+                  <span className="text-xs font-black font-mono text-emerald-600 dark:text-emerald-400">
+                    +{formatCurrency(analysisData.incomeTotal, prefCurrency)}
+                  </span>
                 </div>
-              ))}
-            </div>
+
+                {analysisData.incomeCategoryBreakdown.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">
+                    No income transactions recorded for this period.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {analysisData.incomeCategoryBreakdown.map((cat) => (
+                      <div key={cat.name} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                            {cat.name}{' '}
+                            <span className="text-[10px] font-mono font-normal text-slate-400">
+                              ({cat.count} txns)
+                            </span>
+                          </span>
+                          <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
+                            +{formatCurrency(cat.amount, prefCurrency)} ({cat.percentage.toFixed(1)}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                            style={{ width: `${Math.min(100, cat.percentage)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Expense Category Distribution */}
+            {showExpenseSection && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[#0B1528] dark:text-white flex items-center gap-2">
+                    <ArrowUpRight className="w-4 h-4 text-rose-600" />
+                    <span>Category Spending Distribution ({periodLabel})</span>
+                  </h3>
+                  <span className="text-xs font-black font-mono text-rose-600 dark:text-rose-400">
+                    -{formatCurrency(analysisData.expenseTotal, prefCurrency)}
+                  </span>
+                </div>
+
+                {analysisData.categoryBreakdown.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">
+                    No expense transactions recorded for this period.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {analysisData.categoryBreakdown.map((cat) => (
+                      <div key={cat.name} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                            {cat.name}{' '}
+                            <span className="text-[10px] font-mono font-normal text-slate-400">
+                              ({cat.count} txns)
+                            </span>
+                          </span>
+                          <span className="font-bold font-mono text-rose-600 dark:text-rose-400 shrink-0">
+                            -{formatCurrency(cat.amount, prefCurrency)} ({cat.percentage.toFixed(1)}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-rose-500 transition-all duration-300"
+                            style={{ width: `${Math.min(100, cat.percentage)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
